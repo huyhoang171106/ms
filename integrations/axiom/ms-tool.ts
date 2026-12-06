@@ -51,7 +51,7 @@ export interface MsToolOptions {
   readOnly?: boolean;
   readSubpaths?: string[];
   writeSubpaths?: string[];
-  /** Kept for compatibility; test protection is mandatory in this integration. */
+  /** Defaults to true. Set false only when the host enforces test-guard via `approve` (e.g. interactive approval). */
   testGuard?: boolean;
   limits?: KernelLimits;
   /** Run ms.exec/ms.start in the workspace with persisting effects; only when the host itself is the sandbox (e.g. a throwaway container). */
@@ -134,6 +134,7 @@ export function createMsTool(options: MsToolOptions) {
     });
   };
   const allowWrite = Boolean(options.allowWrite) && options.readOnly !== true;
+  const enforceTestGuard = options.testGuard !== false;
   let client: Client | undefined;
   let sessionId: string | undefined;
   let connecting: Promise<{ client: Client; sessionId: string }> | undefined;
@@ -158,7 +159,7 @@ export function createMsTool(options: MsToolOptions) {
         allowWrite,
         readSubpaths: options.readSubpaths,
         writeSubpaths: allowWrite ? options.writeSubpaths : undefined,
-        testGuard: {},
+        testGuard: enforceTestGuard ? {} : false,
       });
     }
       return { client, sessionId };
@@ -239,7 +240,7 @@ export function createMsTool(options: MsToolOptions) {
 
     const protectedPath = (p: string) => isTestPath(p) || isTestConfigPath(p);
     const assertNotTest = (p: string) => {
-      if (protectedPath(p)) throw new Error(`test-guard: existing tests and test configuration are protected: ${p}`);
+      if (enforceTestGuard && protectedPath(p)) throw new Error(`test-guard: existing tests and test configuration are protected: ${p}`);
     };
     const timeoutValue = (value: unknown, fallback: number): number => {
       if (value === undefined) return fallback;
@@ -394,7 +395,7 @@ export function createMsTool(options: MsToolOptions) {
 
       write: async (rawPath: string, text: string, opts: Record<string, any> = {}) => {
         const targetPath = normalizePath(rawPath);
-        if (protectedPath(targetPath) && cleanRev(opts.expectedRevision)) throw new Error(`test-guard: existing tests and test configuration are protected: ${targetPath}`);
+        if (enforceTestGuard && protectedPath(targetPath) && cleanRev(opts.expectedRevision)) throw new Error(`test-guard: existing tests and test configuration are protected: ${targetPath}`);
         if (typeof text !== "string") {
           throw new Error(`ms.write on ${targetPath} requires string text (got ${typeof text})`);
         }
@@ -464,7 +465,7 @@ export function createMsTool(options: MsToolOptions) {
             return { kind: "edit", path: opPath, expectedRevision, edits, dryRun: op.dryRun };
           }
           if (kind === "write" || kind === "write_file") {
-            if (protectedPath(String(opPath)) && expectedRevision) throw new Error(`test-guard: existing tests and test configuration are protected: ${String(opPath)}`);
+            if (enforceTestGuard && protectedPath(String(opPath)) && expectedRevision) throw new Error(`test-guard: existing tests and test configuration are protected: ${String(opPath)}`);
             const content = op.content ?? op.text;
             if (typeof content !== "string") {
               throw new Error(`ms.batch write_file on ${String(opPath ?? "?")} requires string content (got ${typeof content}; check ms.inputs keys)`);
@@ -547,7 +548,7 @@ export function createMsTool(options: MsToolOptions) {
         const latest = (records as Array<Record<string, any>>).find((tx) => tx.kind !== "undo" && tx.state === "committed");
         if (truncated || !latest) throw new Error("cannot safely identify undo transaction");
         assertNotTest(normalizePath(String(latest.path ?? "")));
-        if (latest.kind === "rename") throw new Error("test-guard: undo of rename is unavailable because destination is not exposed");
+        if (enforceTestGuard && latest.kind === "rename") throw new Error("test-guard: undo of rename is unavailable because destination is not exposed");
         if (opts.transactionId && opts.transactionId !== latest.transactionId) throw new Error("transaction is not latest undoable transaction");
         return mutate(
           (operationId) => instance.undo(session, operationId, latest.transactionId),
