@@ -35,6 +35,23 @@ export interface MutationRequest {
   command?: string;
 }
 
+/** A host tool a program can find and call; only `name` and `description` are shown until it asks for the schema. */
+export interface HostToolInfo {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+/**
+ * Host tools kept out of the model's tool list (e.g. MCP servers): a program finds them with `ms.tools(query)` and
+ * runs one with `ms.call(name, args)`. `call` must be the host's own gated path (Axiom: executeTool + decide()).
+ * `list` is read on every use, so tools connected mid-session show up.
+ */
+export interface HostTools {
+  list(): HostToolInfo[];
+  call(name: string, args: Record<string, unknown>): Promise<string>;
+}
+
 /** `allow` runs it; any other answer (string or `deny`) refuses with that reason. */
 export type Approve = (request: MutationRequest) => Promise<"allow" | "deny" | string>;
 
@@ -56,6 +73,7 @@ export interface MsToolOptions {
   limits?: KernelLimits;
   /** Run ms.exec/ms.start in the workspace with persisting effects; only when the host itself is the sandbox (e.g. a throwaway container). */
   directExec?: boolean;
+  hostTools?: HostTools;
 }
 
 interface OpOptions {
@@ -99,6 +117,9 @@ const DESCRIPTION = [
   "Journaled writes, existing tests and test config protected: ms.edit(path,{oldText,newText}|[...],{expectedRevision}), ms.write(path,text,{expectedRevision}) (new files: no revision), ms.rm, ms.mv, atomic ms.batch([{kind:'edit',path,expectedRevision,oldText,newText}]), ms.undo(). Example: await ms.edit(path, {oldText, newText}, {expectedRevision: (await ms.read(path)).revision}).",
   "ms.exec(cmd,{timeoutMs}) -> {exitCode,output} on a disposable snapshot without network. Long runs: ms.start(cmd), ms.wait(id), ms.tail(id,n), ms.grep(id,pattern).",
 ].join("\n");
+
+/** Added to the description only while the host has tools to offer, so an empty catalog costs nothing. */
+const HOST_TOOLS_LINE = "Host tools (MCP), schemas not listed here: ms.tools(query,{schema:true}) -> [{name,description,parameters?}] (words match name or description; '' lists all). ms.call(name,args) -> text. Fetch the schema before the first call.";
 
 export const MS_SYSTEM_PROMPT_ADDENDUM = [
   "# Code-Mode Workflow (`ms` tool)",
@@ -620,16 +641,33 @@ export function createMsTool(options: MsToolOptions) {
         return jobs.kill(id, opts.signal);
       },
     };
+    const host = options.hostTools;
+    if (host) {
+      api.tools = async (query = "", opts: Record<string, any> = {}) => {
+        const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
+        return host.list()
+          .filter((tool) => words.every((word) => `${tool.name} ${tool.description}`.toLowerCase().includes(word)))
+          .map((tool) => (opts.schema ? tool : { name: tool.name, description: tool.description }));
+      };
+      // Only listed names: the host may hold tools this mode replaces, and those stay out of reach here.
+      api.call = async (name: string, args: Record<string, unknown> = {}) => {
+        if (!host.list().some((tool) => tool.name === name)) throw new Error(`ms.call: no host tool "${name}"; find one with ms.tools(query)`);
+        return host.call(name, args);
+      };
+    }
     if (!allowWrite) for (const name of ["write", "edit", "batch", "rm", "mv", "undo", "exec", "start", "kill"]) delete api[name];
     return api;
   };
 
-  const description = options.directExec
+  const baseDescription = options.directExec
     ? DESCRIPTION.replace(" on a disposable snapshot without network", " in the workspace (effects persist)")
     : DESCRIPTION;
+  const describe = () => (options.hostTools?.list().length ? `${baseDescription}\n${HOST_TOOLS_LINE}` : baseDescription);
   return {
     name: "ms",
-    description,
+    get description() {
+      return describe();
+    },
     parameters: {
       type: "object" as const,
       properties: {
@@ -650,7 +688,7 @@ export function createMsTool(options: MsToolOptions) {
     toDefinition() {
       return {
         name: "ms",
-        description,
+        description: describe(),
         parameters: { type: "object", properties: this.parameters.properties, required: ["code"] },
       };
     },
