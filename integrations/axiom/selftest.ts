@@ -736,6 +736,57 @@ await check("in-workspace absolute paths normalize cleanly while outside paths r
   assert.match(output, /"outsideDenied":\s*true/);
 });
 
+await check("host tools stay out of the description until listed, are found by ms.tools and run through the host", async () => {
+  const hostCalls: string[] = [];
+  let catalog: Array<{ name: string; description: string; parameters: Record<string, unknown> }> = [];
+  const hosted = createMsTool({
+    msBin,
+    workspaceRoot: workspace,
+    stateDir: path.join(scratch, "state-host"),
+    hostTools: {
+      list: () => catalog,
+      call: async (name, args) => {
+        hostCalls.push(`${name} ${JSON.stringify(args)}`);
+        if (name === "run_tests") throw new Error("denied by host policy");
+        return `found ${String(args.query)}`;
+      },
+    },
+    limits: { timeoutMs: 5_000 },
+  });
+  try {
+    assert.doesNotMatch(hosted.description, /ms\.tools/, "an empty catalog must cost no prompt tokens");
+    catalog = [
+      { name: "search_code", description: "Search the repository for a pattern", parameters: { type: "object", properties: { query: { type: "string" } } } },
+      { name: "run_tests", description: "Run the test suite", parameters: { type: "object", properties: {} } },
+    ];
+    assert.match(hosted.description, /ms\.tools\(query/);
+    assert.match(hosted.toDefinition().description, /ms\.call\(name,args\)/);
+
+    const output = await hosted.execute({
+      code: `
+        const all = await ms.tools("");
+        const hits = await ms.tools("search repository", { schema: true });
+        const found = await ms.call("search_code", { query: "pub fn" });
+        let denied = "";
+        try { await ms.call("run_tests"); } catch (e) { denied = e.message; }
+        let unknown = "";
+        try { await ms.call("write_file", { path: "x" }); } catch (e) { unknown = e.message; }
+        return { names: all.map((t) => t.name), leanList: all.every((t) => !("parameters" in t)), hit: hits.map((t) => t.name), schema: Boolean(hits[0].parameters), found, denied, unknown };
+      `,
+    });
+    assert.match(output, /"names":\["search_code","run_tests"\]/);
+    assert.match(output, /"leanList":true/);
+    assert.match(output, /"hit":\["search_code"\]/);
+    assert.match(output, /"schema":true/);
+    assert.match(output, /"found":"found pub fn"/);
+    assert.match(output, /"denied":"denied by host policy"/);
+    assert.match(output, /no host tool \\"write_file\\"/);
+    assert.deepEqual(hostCalls, ['search_code {"query":"pub fn"}', "run_tests {}"], "an unlisted name must never reach the host");
+  } finally {
+    await hosted.close();
+  }
+});
+
 await tool.close();
 fs.rmSync(scratch, { recursive: true, force: true });
 

@@ -20,6 +20,19 @@ pub fn default_secret_patterns() -> Vec<String> {
         "id_rsa.*".to_string(),
         "id_ed25519".to_string(),
         "id_ed25519.*".to_string(),
+        // Kept in step with Axiom's `isSecretPath` (axiom-cli/src/tools/permissions.ts): ms reads and the
+        // ms.exec snapshot do not pass through Axiom's policy, so this list is the only guard there.
+        "id_dsa".to_string(),
+        "id_dsa.*".to_string(),
+        "id_ecdsa".to_string(),
+        "id_ecdsa.*".to_string(),
+        "id_ecdsa_sk".to_string(),
+        "id_ed25519_sk".to_string(),
+        "deploy_key".to_string(),
+        "ssh_host_*_key".to_string(),
+        ".git-credentials".to_string(),
+        "*.jks".to_string(),
+        "*.keystore".to_string(),
         ".npmrc".to_string(),
         ".netrc".to_string(),
         ".aws".to_string(),
@@ -372,4 +385,36 @@ fn glob_match_simple(pattern: &str, text: &str) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_policy_denies_credential_files_axiom_treats_as_secret() {
+        let config = HostConfig::new("/ws", "/state");
+        let policy = EffectivePolicy::from_host(&config, None).unwrap();
+        for path in [
+            ".git-credentials",
+            "deploy_key",
+            "keys/id_ecdsa",
+            "id_dsa",
+            "id_ed25519_sk",
+            "etc/ssh_host_rsa_key",
+            "release.jks",
+            "android/app.keystore",
+            ".aws/credentials",
+        ] {
+            assert!(policy.is_denied_path(path), "{path} must be denied");
+        }
+        for path in [
+            "src/key.rs",
+            "deploy_key.md",
+            "ssh_host_rsa_key.pub",
+            "keystore.ts",
+        ] {
+            assert!(!policy.is_denied_path(path), "{path} must stay readable");
+        }
+    }
 }
